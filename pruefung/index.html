@@ -33,6 +33,8 @@ textarea{min-height:80px}
 .leiste{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--rand);padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;align-items:center}
 #meldung{flex:1;font-size:14px}#meldung.ok{color:#1d7a35;font-weight:600}#meldung.fehler{color:var(--rot);font-weight:600}
 [hidden]{display:none!important}
+.fotos{display:flex;gap:8px;flex-wrap:wrap}.fotos .ff{position:relative;width:96px}.fotos img{width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--rand);display:block}.fotos .ff small{display:block;text-align:center;font-size:12px;color:#6b6b66}.fotos .ff button{position:absolute;top:3px;right:3px;padding:0 8px;min-height:0;line-height:22px;font-size:16px;border-radius:6px}
+.fotoknopf{display:inline-block;padding:10px 12px;border-radius:10px;border:1px solid var(--rand);background:#fff;font-weight:600;font-size:15px;margin:0 6px 6px 0}.fotoknopf input{display:none}
 .box{background:#fff4d6;border:1px solid #e8d28a;border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:14px}
 </style>
 </head>
@@ -109,13 +111,74 @@ function el(tag, attr) {
 function meld(t, art) { var m = $("#meldung"); m.textContent = t; m.className = art || ""; }
 function neueID() { var u = crypto.getRandomValues(new Uint8Array(8)), s = ""; for (var i = 0; i < 8; i++) s += ("0" + u[i].toString(16)).slice(-2); return s; }
 var alle = lesen("lp_entwuerfe", {}), aktuell = null, autoT = 0;
-function hatInhalt(e) { return ["A3", "A5", "G10", "D11", "T11", "F12", "L12", "T12"].some(function (z) { return (e.werte[z] || "").trim(); }); }
+function hatInhalt(e) { return (e.fotos && e.fotos.length > 0) || ["A3", "A5", "G10", "D11", "T11", "F12", "L12", "T12"].some(function (z) { return (e.werte[z] || "").trim(); }); }
 // leere, nie gesendete Entwürfe werden nicht aufgehoben
 function sichern() {
   var s = {}; Object.keys(alle).forEach(function (k) { if (hatInhalt(alle[k]) || alle[k].gesendet) s[k] = alle[k]; });
   if (!schreiben("lp_entwuerfe", s)) meld("Speichern auf dem Handy nicht möglich (Speicher voll?).", "fehler");
   var m = aktuell && aktuell.geraete.filter(function (z) { return z.some(function (v) { return (v || "").trim(); }); });
   if (m && m.length) schreiben("lp_messgeraete", m.concat([["", "", "", ""], ["", "", "", ""], ["", "", "", ""]]).slice(0, 3));
+}
+
+// ---------- Fotos: Typenschild, Messgerät-Display, weitere. Liegen in IndexedDB (localStorage wäre zu klein) ----------
+var DBP = null;
+function db() {
+  return DBP || (DBP = new Promise(function (ok, no) {
+    var r = indexedDB.open("lp_fotos", 1);
+    r.onupgradeneeded = function () { r.result.createObjectStore("f", {keyPath: "k"}); };
+    r.onsuccess = function () { ok(r.result); }; r.onerror = function () { no(r.error); };
+  }));
+}
+function dbOp(modus, fn) {
+  return db().then(function (d) {
+    return new Promise(function (ok, no) { var t = d.transaction("f", modus), r = fn(t.objectStore("f")); t.oncomplete = function () { ok(r && r.result); }; t.onerror = t.onabort = function () { no(t.error || new Error("Speicher")); }; });
+  });
+}
+function fotoPut(id, nr, art, b64) { return dbOp("readwrite", function (s) { return s.put({k: id + ":" + nr, art: art, b64: b64}); }); }
+function fotoGet(id, nr) { return dbOp("readonly", function (s) { return s.get(id + ":" + nr); }); }
+function fotoDel(id, nr) { return dbOp("readwrite", function (s) { return s.delete(id + ":" + nr); }); }
+function ladeBild(file) { return new Promise(function (ok, no) { var u = URL.createObjectURL(file), i = new Image(); i.onload = function () { URL.revokeObjectURL(u); ok(i); }; i.onerror = function () { no(new Error("Foto unlesbar")); }; i.src = u; }); }
+// verkleinert (längste Seite 1600 px), richtig gedreht, als JPEG-Base64 (ohne Kopfzeile)
+function fotoKlein(file) {
+  var l = window.createImageBitmap ? createImageBitmap(file, {imageOrientation: "from-image"}).catch(function () { return ladeBild(file); }) : ladeBild(file);
+  return l.then(function (bm) {
+    var w = bm.width, h = bm.height, f = Math.min(1, 1600 / Math.max(w, h)), c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(w * f)); c.height = Math.max(1, Math.round(h * f));
+    c.getContext("2d").drawImage(bm, 0, 0, c.width, c.height);
+    return new Promise(function (ok, no) { c.toBlob(function (b) { b ? ok(b) : no(new Error("Foto")); }, "image/jpeg", 0.7); });
+  }).then(function (blob) {
+    return new Promise(function (ok, no) { var r = new FileReader(); r.onload = function () { ok(String(r.result).split(",")[1] || ""); }; r.onerror = function () { no(r.error); }; r.readAsDataURL(blob); });
+  });
+}
+var ART = {typenschild: "Typenschild", messung: "Messgerät", sonst: "Weiteres"};
+function fotoBox(e) {
+  e.fotos = e.fotos || [];
+  var thumbs = el("div", {class: "fotos"}), st = el("span", {class: "hint"});
+  function zeigen() {
+    thumbs.innerHTML = "";
+    e.fotos.forEach(function (f) {
+      var im = el("img", {alt: ART[f.art]}), x = el("button", {type: "button", title: "Foto löschen"}, "×");
+      fotoGet(e.id, f.nr).then(function (r) { if (r) im.src = "data:image/jpeg;base64," + r.b64; });
+      x.onclick = function () { if (!confirm("Dieses Foto löschen?")) return; e.fotos = e.fotos.filter(function (g) { return g !== f; }); fotoDel(e.id, f.nr).catch(function () {}); geaendert(); zeigen(); };
+      thumbs.append(el("div", {class: "ff"}, im, x, el("small", {}, ART[f.art] + (f.ok ? " ✔" : ""))));
+    });
+    st.textContent = e.fotos.length ? e.fotos.length + " Foto(s) – gehen mit „Senden“ zur Service-Mappe und werden dort ausgelesen." : "Typenschild und Messgerät-Display fotografieren – die Service-Mappe liest die Werte aus den Fotos.";
+  }
+  function knopf(art) {
+    var inp = el("input", {type: "file", accept: "image/*"}); inp.setAttribute("capture", "environment");
+    inp.onchange = function () {
+      var datei = inp.files && inp.files[0]; inp.value = ""; if (!datei) return;
+      if (e.fotos.length >= 30) { meld("Mehr als 30 Fotos gehen nicht.", "fehler"); return; }
+      var nr = 0; while (e.fotos.some(function (g) { return g.nr === nr; })) nr++;
+      meld("Foto wird gespeichert …");
+      fotoKlein(datei).then(function (b64) { return fotoPut(e.id, nr, art, b64); }).then(function () {
+        e.fotos.push({nr: nr, art: art, ok: 0, ids: []}); geaendert(); zeigen(); meld("Foto gespeichert.", "ok");
+      }).catch(function () { meld("Foto konnte nicht gespeichert werden (Speicher voll?).", "fehler"); });
+    };
+    return el("label", {class: "fotoknopf"}, "📷 " + ART[art], inp);
+  }
+  zeigen();
+  return el("fieldset", {}, el("legend", {}, "Fotos"), knopf("typenschild"), knopf("messung"), knopf("sonst"), thumbs, st);
 }
 
 function leer() {
@@ -134,6 +197,7 @@ function oeffnen(e) {
   aktuell = e; if (!alle[e.id]) { alle[e.id] = e; }
   while (e.geraete.length < 3) e.geraete.push(["", "", "", ""]);
   var f = $("#formular"); f.innerHTML = "";
+  f.append(fotoBox(e));
   ABSCHNITTE.forEach(function (a) {
     var fs = el("fieldset", {}, el("legend", {}, a.titel));
     (a.felder || []).forEach(function (x) {
@@ -172,9 +236,29 @@ function inhalt(e) {
   Object.keys(e.kreuze).forEach(function (k) { w["#" + k] = !!e.kreuze[k]; });
   return {format: "LPE1", formular: "pruefung", id: e.id, titel: titel(e), zeit: e.zeit, von: lesen("lp_name", ""), werte: w};
 }
+function sha16(s) { return crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)).then(function (d) { return Array.prototype.map.call(new Uint8Array(d).subarray(0, 8), function (b) { return ("0" + b.toString(16)).slice(-2); }).join(""); }); }
+// Ein Foto geht in Teilstücken ins Postfach (ein Eintrag fasst nur rund 40 000 Zeichen); Format „LPF1“, siehe Service-Mappe
+function sendeFoto(e, f) {
+  if (f.ok) return Promise.resolve();
+  return fotoGet(e.id, f.nr).then(function (r) {
+    if (!r) { f.ok = 1; return; }
+    var T = 27000, teile = [], i, p = Promise.resolve(), ids = [];
+    for (i = 0; i < r.b64.length; i += T) teile.push(r.b64.slice(i, i + T));
+    teile.forEach(function (d, n) {
+      p = p.then(function () { return sha16(e.id + "|" + f.nr + "|" + n); }).then(function (id) {
+        ids.push(id); meld("Sende Foto … " + (n + 1) + "/" + teile.length);
+        return verschluesseln({format: "LPF1", e: e.id, nr: f.nr, art: f.art, teil: n, von: teile.length, d: d}).then(function (blob) {
+          return anfrage({event: "p_hoch", pid: KOPPEL().pid, id: id, stand: Date.now(), blob: blob});
+        });
+      });
+    });
+    return p.then(function () { f.ids = ids; f.ok = 1; alle[e.id] = e; sichern(); });
+  });
+}
 function sendeEins(e) {
   var stand = e.zeit;
-  return verschluesseln(inhalt(e)).then(function (blob) {
+  var fp = (e.fotos || []).reduce(function (p, f) { return p.then(function () { return sendeFoto(e, f); }); }, Promise.resolve());
+  return fp.then(function () { return verschluesseln(inhalt(e)); }).then(function (blob) {
     return anfrage({event: "p_hoch", pid: KOPPEL().pid, id: e.id, stand: stand, blob: blob});
   }).then(function () { e.gesendet = stand; alle[e.id] = e; sichern(); });
 }
@@ -198,7 +282,10 @@ function nachsenden() {
 function status(e, serverIds) {
   if (!e.gesendet) return "noch nicht gesendet";
   if (e.gesendet < e.zeit) return "geändert – erneut senden";
-  if (serverIds) return serverIds.indexOf(e.id) >= 0 ? "gesendet, wartet auf Abholung" : "✔ in der Service-Mappe angekommen";
+  if (serverIds) {
+    var da = serverIds.indexOf(e.id) >= 0 || (e.fotos || []).some(function (f) { return (f.ids || []).some(function (i) { return serverIds.indexOf(i) >= 0; }); });
+    return da ? "gesendet, wartet auf Abholung" : "✔ in der Service-Mappe angekommen";
+  }
   return "✔ gesendet";
 }
 function liste() {
@@ -211,7 +298,7 @@ function liste() {
     eintraege.forEach(function (e) {
       var auf = el("button", {}, "Öffnen"), weg = el("button", {}, "🗑");
       auf.onclick = function () { oeffnen(e); };
-      weg.onclick = function () { if (confirm("Diese Prüfung vom Handy löschen?" + (e.gesendet ? "" : "\n\nSie wurde noch NICHT gesendet!"))) { delete alle[e.id]; sichern(); eintraege = eintraege.filter(function (x) { return x.id !== e.id; }); zeichnen(); } };
+      weg.onclick = function () { if (confirm("Diese Prüfung vom Handy löschen?" + (e.gesendet ? "" : "\n\nSie wurde noch NICHT gesendet!"))) { (e.fotos || []).forEach(function (f) { fotoDel(e.id, f.nr).catch(function () {}); }); delete alle[e.id]; sichern(); eintraege = eintraege.filter(function (x) { return x.id !== e.id; }); zeichnen(); } };
       box.append(el("div", {class: "eintrag"}, el("div", {class: "t"}, el("b", {}, titel(e)), el("span", {class: "hint"}, status(e, serverIds))), auf, weg));
     });
   }
