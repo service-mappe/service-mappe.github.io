@@ -150,6 +150,92 @@ function fotoKlein(file) {
     return new Promise(function (ok, no) { var r = new FileReader(); r.onload = function () { ok(String(r.result).split(",")[1] || ""); }; r.onerror = function () { no(r.error); }; r.readAsDataURL(blob); });
   });
 }
+// ---------- Texterkennung gleich am Handy: der Server liest das Foto (wie in der Service-Mappe), die Werte kommen ins Formular ----------
+var TS_ZELLE = {HERSTELLER: "T11", TYP: "F12", FABRNR: "L12", BAUJAHR: "T12", SCHUTZKLASSE: "E13", LEISTUNG: "J13", SPANNUNG: "Q13", STROM: "W13"};
+// Messgerät-Display (R PE, R ISO, Strom, PASS/FAIL) – gleiche Auswertung wie in der Service-Mappe
+function messWerte(roh) {
+  var t = String(roh || "").replace(/\r/g, "").replace(/,/g, ".");
+  t = t.replace(/(\d)\s*[.]\s*(\d)/g, "$1.$2").replace(/(\d\.\d{1,2})\s*[Il|](?=\s*(m\s*A|MA)\b)/g, "$11").replace(/(\d\.\d{1,2})\s+(\d)(?=\s*(m\s*A|MA|M\s*[ΩQO0]|[ΩQ]))/g, "$1$2").replace(/(\d)[Oo](?=\d)/g, "$10").replace(/(^|\s)[Oo]\.(\d)/g, "$10.$2");
+  var zahl = /(>\s*)?(\d{1,4}\.\d{1,3})\s*(M\s*[ΩQO0Dn2]|m\s*A|MA|[ΩQ])?/g, funde = [], m;
+  while ((m = zahl.exec(t))) funde.push({pos: m.index, gr: !!m[1], wert: m[2], einheit: (m[3] || "").replace(/\s/g, "")});
+  var res = {}, labels = {rpe: /R\s*P\s*E/gi, riso: /R\s*[I1l|]\s*S\s*[O0]/gi, strom: /I\s*(E\s*A|LEAK|L\s*E\s*A\s*K|P\s*E|D\s*I\s*F\s*F)\b/gi};
+  function frei() { return funde.filter(function (x) { return !x.weg; }); }
+  funde.forEach(function (x) {
+    var e = x.einheit.toUpperCase(), k = null;
+    if (/^M[ΩQO0DN2]$/.test(e) || x.gr) k = "riso"; else if (e === "MA") k = "strom"; else if (/^[ΩQ]$/.test(e)) k = "rpe";
+    if (k && !res[k]) { res[k] = x; x.weg = true; }
+  });
+  Object.keys(labels).forEach(function (k) {
+    if (res[k]) return; var re = labels[k], l;
+    while ((l = re.exec(t))) { var x = frei().find(function (y) { return y.pos > l.index; }); if (x) { res[k] = x; x.weg = true; break; } }
+  });
+  var hatIso = res.riso || labels.riso.test(t) || /19\.99/.test(t);
+  (hatIso ? ["rpe", "riso", "strom"] : ["rpe", "strom"]).forEach(function (k) { if (!res[k]) { var x = frei()[0]; if (x) { res[k] = x; x.weg = true; } } });
+  var aus = {};
+  ["rpe", "riso", "strom"].forEach(function (k) { if (res[k]) aus[k] = (res[k].gr || (k === "riso" && /19\.99/.test(res[k].wert)) ? "> " : "") + res[k].wert.replace(".", ","); });
+  aus.iso = !!res.riso || !!hatIso;
+  aus.pass = /P\s*[AR4]\s*[S5]\s*[S5]/i.test(t); aus.fail = /F\s*A\s*[I1l]\s*L/i.test(t);
+  aus.geraet = /BENNING|ST\s*7\d\d|R\s*P\s*E|R\s*[I1l]\s*S\s*[O0]|P\s*[AR]\s*[S5]\s*[S5]/i.test(t) || Object.keys(res).length >= 2;
+  return aus;
+}
+// Display-Foto kontrastreicher machen (schwache Segmente der Anzeige werden deutlicher); liefert Base64 oder null
+function kontrastB64(b64) {
+  return new Promise(function (ok) {
+    var i = new Image();
+    i.onload = function () {
+      try {
+        var c = document.createElement("canvas"); c.width = i.width; c.height = i.height;
+        var g = c.getContext("2d"); g.drawImage(i, 0, 0);
+        var d = g.getImageData(0, 0, c.width, c.height), p = d.data, h = new Uint32Array(256), n = p.length / 4, k, lo = 0, hi = 255, a = 0;
+        for (k = 0; k < p.length; k += 4) { var y = (p[k] * 299 + p[k + 1] * 587 + p[k + 2] * 114) / 1000 | 0; p[k] = y; h[y]++; }
+        while (lo < 254 && (a += h[lo]) < n * 0.2) lo++; a = 0; while (hi > lo + 1 && (a += h[hi]) < n * 0.02) hi--;
+        for (k = 0; k < p.length; k += 4) { var v = Math.max(0, Math.min(255, (p[k] - lo) * 255 / (hi - lo))); p[k] = p[k + 1] = p[k + 2] = v; }
+        g.putImageData(d, 0, 0); ok(c.toDataURL("image/jpeg", 0.92).split(",")[1]);
+      } catch (x) { ok(null); }
+    };
+    i.onerror = function () { ok(null); }; i.src = "data:image/jpeg;base64," + b64;
+  });
+}
+function ocrEinmal(b64) {
+  return anfrage({event: "p_ocr", pid: KOPPEL().pid, b64: b64, mime: "image/jpeg"}).then(function (t) {
+    var i = t.indexOf("#ROH"), kopf = i < 0 ? t : t.slice(0, i), roh = i < 0 ? "" : t.slice(i + 4).replace(/^\n/, ""), w = {};
+    kopf.split("\n").forEach(function (z) { var j = z.indexOf("="); if (j > 0 && z.charAt(0) !== "#") { var v = z.slice(j + 1).trim(); if (v) w[z.slice(0, j)] = v; } });
+    return {werte: w, roh: roh};
+  });
+}
+// Foto lesen lassen und die Werte eintragen (Typenschild-Felder bzw. Messwerte); Fehler stören nicht, das Foto bleibt gespeichert
+function ocrLesen(e, f, b64) {
+  if (f.art === "sonst") return Promise.resolve();
+  if (!KOPPEL()) { meld("Foto gespeichert. Zum automatischen Auslesen zuerst mit der Service-Mappe koppeln.", "fehler"); return Promise.resolve(); }
+  meld("Foto wird gelesen …");
+  return ocrEinmal(b64).then(function (r) {
+    var mw = messWerte(r.roh), n = Object.keys(r.werte).length;
+    var L = String(r.roh || "").split("\n"), si = L.findIndex(function (x) { return /^\s*S\s*\/\s*N\s*[:.]?\s*$/i.test(x); });
+    if (si >= 0) { var z = L.slice(si + 1, si + 9).find(function (x) { return /^\s*\d{6,14}\s*$/.test(x); }); if (z) { r.werte.FABRNR = z.trim(); } }
+    var istGeraet = mw.geraet && (Object.keys(r.werte).length < 3 || /BENNING|ST\s*7\d\d/i.test(r.roh || ""));
+    if (istGeraet) {
+      // Anzeige noch einmal kontrastverstärkt lesen; dort erkannte Werte haben Vorrang
+      return kontrastB64(b64).then(function (k) { return k ? ocrEinmal(k).catch(function () { return null; }) : null; }).then(function (r2) {
+        if (r2) { var m2 = messWerte(r2.roh); ["rpe", "riso", "strom"].forEach(function (x) { if (m2[x]) mw[x] = m2[x]; }); }
+        var neu = {E42: mw.rpe, I42: mw.riso, M42: mw.strom}, c = 0;
+        Object.keys(neu).forEach(function (zz) { if (neu[zz]) { e.werte[zz] = neu[zz]; c++; } });
+        if (mw.fail) e.kreuze["Check Box 22"] = false; else if (mw.pass) e.kreuze["Check Box 22"] = true;
+        f.art = "messung";
+        return c ? "Messgerät: " + c + " Messwert(e) eingetragen." : "Messgerät: keine Messwerte erkannt – bitte von Hand eintragen.";
+      });
+    }
+    var c2 = 0;
+    Object.keys(TS_ZELLE).forEach(function (k) { if (r.werte[k]) { e.werte[TS_ZELLE[k]] = r.werte[k]; c2++; } });
+    f.art = "typenschild";
+    return c2 ? "Typenschild: " + c2 + " Wert(e) eingetragen." : (n ? "Typenschild: nichts Passendes erkannt – bitte von Hand eintragen." : "Im Foto wurde kein Text erkannt – bitte von Hand eintragen.");
+  }).then(function (text) {
+    if (aktuell === e) { var y = window.scrollY; geaendert(); oeffnen(e); window.scrollTo(0, y); }
+    else { alle[e.id] = e; e.zeit = Date.now(); sichern(); }
+    setTimeout(function () { meld(text + " Bitte kurz prüfen.", /nicht|kein/.test(text) ? "fehler" : "ok"); }, 700);   // nach der Meldung „Gespeichert.“
+  }).catch(function (x) {
+    meld("Foto gespeichert, aber nicht gelesen (" + ((x && x.message) || "kein Netz") + "). Bitte von Hand eintragen.", "fehler");
+  });
+}
 var ART = {typenschild: "Typenschild", messung: "Messgerät", sonst: "Weiteres"};
 function fotoBox(e) {
   e.fotos = e.fotos || [];
@@ -172,7 +258,8 @@ function fotoBox(e) {
       var nr = 0; while (e.fotos.some(function (g) { return g.nr === nr; })) nr++;
       meld("Foto wird gespeichert …");
       fotoKlein(datei).then(function (b64) { return fotoPut(e.id, nr, art, b64); }).then(function () {
-        e.fotos.push({nr: nr, art: art, ok: 0, ids: []}); geaendert(); zeigen(); meld("Foto gespeichert.", "ok");
+        var fo = {nr: nr, art: art, ok: 0, ids: []}; e.fotos.push(fo); geaendert(); zeigen(); meld("Foto gespeichert.", "ok");
+        return fotoGet(e.id, nr).then(function (r) { return ocrLesen(e, fo, r.b64).then(zeigen); });
       }).catch(function () { meld("Foto konnte nicht gespeichert werden (Speicher voll?).", "fehler"); });
     };
     return el("label", {class: "fotoknopf"}, "📷 " + ART[art], inp);
