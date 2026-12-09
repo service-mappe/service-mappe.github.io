@@ -53,10 +53,14 @@ function schreiben(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); ret
 var HEUTE = function () { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 
 // ---------- Koppelung mit der Service-Mappe: Postfach-Kennung + Schlüssel (nur in Handy und Service-Mappe) ----------
+function koppelnAus(frag) {
+  var h = new URLSearchParams(String(frag || "").replace(/^.*#/, "").replace(/^#/, "")), p = h.get("p"), k = h.get("k");
+  if (p && /^[a-f0-9]{32}$/.test(p) && k && /^[A-Za-z0-9_-]{43}$/.test(k)) { schreiben("lp_koppel", {pid: p, k: k}); return true; }
+  return false;
+}
 (function () {
-  var h = new URLSearchParams(location.hash.slice(1)), p = h.get("p"), k = h.get("k");
-  if (p && /^[a-f0-9]{32}$/.test(p) && k && /^[A-Za-z0-9_-]{43}$/.test(k)) {
-    schreiben("lp_koppel", {pid: p, k: k}); history.replaceState(null, "", location.pathname);
+  if (koppelnAus(location.hash)) {
+    history.replaceState(null, "", location.pathname);
     setTimeout(function () { meld("Gekoppelt mit der Service-Mappe.", "ok"); }, 300);
   }
 })();
@@ -218,7 +222,14 @@ function koppelHinweis(zeigen) {
   var b = $("#koppelBox");
   if (KOPPEL() && !zeigen) { b.hidden = true; return; }
   b.hidden = false;
-  b.textContent = KOPPEL() ? "" : "Noch nicht mit der Service-Mappe gekoppelt: In der Service-Mappe (Formulare → Prüfung elektr. Geräte) auf „Handy koppeln“ tippen und den QR-Code mit der Handy-Kamera scannen. Bis dahin werden die Prüfungen nur auf dem Handy gespeichert.";
+  b.textContent = "";
+  if (KOPPEL()) return;
+  var t = document.createElement("div");
+  t.textContent = "Noch nicht mit der Service-Mappe gekoppelt: In der Service-Mappe (Formulare → Prüfung elektr. Geräte) auf „Handy koppeln“ tippen und den QR-Code mit der Handy-Kamera scannen. Bis dahin werden die Prüfungen nur auf dem Handy gespeichert.";
+  var i = document.createElement("input"); i.type = "text"; i.placeholder = "Oder Kopplungs-Link hier einfügen"; i.style.cssText = "width:100%;margin-top:8px;box-sizing:border-box";
+  var bt = document.createElement("button"); bt.type = "button"; bt.textContent = "Koppeln"; bt.style.marginTop = "6px";
+  bt.onclick = function () { if (koppelnAus(i.value)) { meld("Gekoppelt mit der Service-Mappe.", "ok"); koppelHinweis(); } else meld("Der Link passt nicht.", "fehler"); };
+  b.appendChild(t); b.appendChild(i); b.appendChild(bt);
 }
 
 $("#neu").onclick = function () { oeffnen(leer()); };
