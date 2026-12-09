@@ -138,14 +138,14 @@ function fotoPut(id, nr, art, b64) { return dbOp("readwrite", function (s) { ret
 function fotoGet(id, nr) { return dbOp("readonly", function (s) { return s.get(id + ":" + nr); }); }
 function fotoDel(id, nr) { return dbOp("readwrite", function (s) { return s.delete(id + ":" + nr); }); }
 function ladeBild(file) { return new Promise(function (ok, no) { var u = URL.createObjectURL(file), i = new Image(); i.onload = function () { URL.revokeObjectURL(u); ok(i); }; i.onerror = function () { no(new Error("Foto unlesbar")); }; i.src = u; }); }
-// verkleinert (längste Seite 1600 px), richtig gedreht, als JPEG-Base64 (ohne Kopfzeile)
+// verkleinert (längste Seite 2000 px, JPEG 85 % – wie in der Service-Mappe, damit die Schrift lesbar bleibt), richtig gedreht, als JPEG-Base64 (ohne Kopfzeile)
 function fotoKlein(file) {
   var l = window.createImageBitmap ? createImageBitmap(file, {imageOrientation: "from-image"}).catch(function () { return ladeBild(file); }) : ladeBild(file);
   return l.then(function (bm) {
-    var w = bm.width, h = bm.height, f = Math.min(1, 1600 / Math.max(w, h)), c = document.createElement("canvas");
+    var w = bm.width, h = bm.height, f = Math.min(1, 2000 / Math.max(w, h)), c = document.createElement("canvas");
     c.width = Math.max(1, Math.round(w * f)); c.height = Math.max(1, Math.round(h * f));
     c.getContext("2d").drawImage(bm, 0, 0, c.width, c.height);
-    return new Promise(function (ok, no) { c.toBlob(function (b) { b ? ok(b) : no(new Error("Foto")); }, "image/jpeg", 0.7); });
+    return new Promise(function (ok, no) { c.toBlob(function (b) { b ? ok(b) : no(new Error("Foto")); }, "image/jpeg", 0.85); });
   }).then(function (blob) {
     return new Promise(function (ok, no) { var r = new FileReader(); r.onload = function () { ok(String(r.result).split(",")[1] || ""); }; r.onerror = function () { no(r.error); }; r.readAsDataURL(blob); });
   });
