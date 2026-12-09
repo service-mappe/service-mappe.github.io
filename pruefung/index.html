@@ -197,7 +197,10 @@ function kontrastB64(b64) {
   });
 }
 function ocrEinmal(b64) {
-  return anfrage({event: "p_ocr", pid: KOPPEL().pid, b64: b64, mime: "image/jpeg"}).then(function (t) {
+  // gekoppelt: mit der Postfach-Nummer; sonst mit einer eigenen Kennung dieses Handys (die App geht auch allein)
+  var k = KOPPEL(), pid = k ? k.pid : lesen("lp_selbst", null);
+  if (!pid) { pid = Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (b) { return ("0" + b.toString(16)).slice(-2); }).join(""); schreiben("lp_selbst", pid); }
+  return anfrage({event: "p_ocr", pid: pid, app: "ladegeraete-pruefung-v1", b64: b64, mime: "image/jpeg"}).then(function (t) {
     var i = t.indexOf("#ROH"), kopf = i < 0 ? t : t.slice(0, i), roh = i < 0 ? "" : t.slice(i + 4).replace(/^\n/, ""), w = {};
     kopf.split("\n").forEach(function (z) { var j = z.indexOf("="); if (j > 0 && z.charAt(0) !== "#") { var v = z.slice(j + 1).trim(); if (v) w[z.slice(0, j)] = v; } });
     return {werte: w, roh: roh};
@@ -206,7 +209,6 @@ function ocrEinmal(b64) {
 // Foto lesen lassen und die Werte eintragen (Typenschild-Felder bzw. Messwerte); Fehler stören nicht, das Foto bleibt gespeichert
 function ocrLesen(e, f, b64) {
   if (f.art === "sonst") return Promise.resolve();
-  if (!KOPPEL()) { meld("Foto gespeichert. Zum automatischen Auslesen zuerst mit der Service-Mappe koppeln.", "fehler"); return Promise.resolve(); }
   meld("Foto wird gelesen …");
   return ocrEinmal(b64).then(function (r) {
     var mw = messWerte(r.roh), n = Object.keys(r.werte).length;
