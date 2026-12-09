@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "de.ladegeraete.pruefung",
+    "sha256_cert_fingerprints": ["62:08:28:35:29:BA:AE:13:89:05:16:DD:DA:68:85:E5:36:85:48:F1:90:DE:9A:5B:FE:E2:83:F5:3B:1E:75:F4"]
+  }
+}]
