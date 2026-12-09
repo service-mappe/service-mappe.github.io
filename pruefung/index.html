@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#c8102e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Ladegeräte-Prüfung</title>
+<style>
+:root{--rot:#c8102e;--grau:#f2f2f0;--rand:#d6d6d2}
+*{box-sizing:border-box}
+body{margin:0;font:16px system-ui,sans-serif;color:#1a1a1a;background:#fafaf9;padding-bottom:90px}
+header{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid var(--rand);padding:10px 14px;display:flex;align-items:center;gap:10px}
+h1{font-size:18px;margin:0;flex:1}
+button{font:inherit;border:1px solid var(--rand);background:#fff;border-radius:10px;padding:10px 14px}
+button.haupt{background:var(--rot);color:#fff;border-color:var(--rot);font-weight:600}
+button:disabled{opacity:.5}
+main{padding:12px 14px;max-width:760px;margin:0 auto}
+fieldset{border:1px solid var(--rand);border-radius:12px;background:#fff;margin:0 0 12px;padding:8px 12px 12px}
+legend{font-weight:600;padding:0 6px}
+label{display:flex;flex-direction:column;gap:3px;font-size:13px;color:#444;margin-top:8px}
+input[type=text],input[type=date],textarea{font:inherit;padding:10px;border:1px solid var(--rand);border-radius:8px;width:100%;background:#fff}
+textarea{min-height:80px}
+.kreuz{flex-direction:row;align-items:center;gap:10px;font-size:15px;color:#1a1a1a;padding:6px 0}
+.kreuz input{width:22px;height:22px}
+.zeile{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tab{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+.hint{color:#6b6b66;font-size:13px}
+.eintrag{display:flex;gap:8px;align-items:center;background:#fff;border:1px solid var(--rand);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.eintrag .t{flex:1;min-width:0}.eintrag .t b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.leiste{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--rand);padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;align-items:center}
+#meldung{flex:1;font-size:14px}#meldung.ok{color:#1d7a35;font-weight:600}#meldung.fehler{color:var(--rot);font-weight:600}
+[hidden]{display:none!important}
+.box{background:#fff4d6;border:1px solid #e8d28a;border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:14px}
+</style>
+</head>
+<body>
+<header><h1>⚡ Ladegeräte-Prüfung</h1><button id="neu">＋ Neu</button><button id="liste">Liste</button></header>
+<main>
+  <div id="koppelBox" class="box" hidden></div>
+  <div id="listeBox" hidden></div>
+  <form id="formular" autocomplete="off"></form>
+</main>
+<div class="leiste" id="leiste"><span id="meldung"></span><button id="senden" class="haupt">➡ An Service-Mappe senden</button></div>
+<script>
+"use strict";
+var SERVER = "https://script.google.com/macros/s/AKfycbwj7l1K2RcGtPUu4wdRFjI7NLayzAtqjx0_XorzQmMNEqh-JyuEaOrUlOEN1BT9HVSC/exec";
+var $ = function (s) { return document.querySelector(s); };
+function lesen(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+function schreiben(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+var HEUTE = function () { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+
+// ---------- Koppelung mit der Service-Mappe: Postfach-Kennung + Schlüssel (nur in Handy und Service-Mappe) ----------
+(function () {
+  var h = new URLSearchParams(location.hash.slice(1)), p = h.get("p"), k = h.get("k");
+  if (p && /^[a-f0-9]{32}$/.test(p) && k && /^[A-Za-z0-9_-]{43}$/.test(k)) {
+    schreiben("lp_koppel", {pid: p, k: k}); history.replaceState(null, "", location.pathname);
+    setTimeout(function () { meld("Gekoppelt mit der Service-Mappe.", "ok"); }, 300);
+  }
+})();
+var KOPPEL = function () { return lesen("lp_koppel", null); };
+function b64u(s) { var b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+function bytesB64(u) { var s = ""; for (var i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+// Format „LPV1“: 4 Byte Kennung | 12 Byte IV | AES-GCM(JSON)
+function verschluesseln(obj) {
+  var kp = KOPPEL(); if (!kp) return Promise.reject(new Error("Nicht gekoppelt"));
+  return crypto.subtle.importKey("raw", b64u(kp.k), "AES-GCM", false, ["encrypt"]).then(function (key) {
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    return crypto.subtle.encrypt({name: "AES-GCM", iv: iv}, key, new TextEncoder().encode(JSON.stringify(obj))).then(function (ct) {
+      var c = new Uint8Array(ct), out = new Uint8Array(16 + c.length); out.set([76, 80, 86, 49]); out.set(iv, 4); out.set(c, 16); return bytesB64(out);
+    });
+  });
+}
+function anfrage(daten) {
+  return fetch(SERVER, {method: "POST", body: JSON.stringify(daten), credentials: "omit", headers: {"Content-Type": "text/plain;charset=utf-8"}})
+    .then(function (r) { if (!r.ok) throw new Error("Server antwortet nicht (" + r.status + ")"); return r.text(); })
+    .then(function (t) { var i = t.indexOf("\n"), kopf = i < 0 ? t : t.slice(0, i), rest = i < 0 ? "" : t.slice(i + 1); if (kopf !== "OK") throw new Error(rest || t.slice(0, 200)); return rest; });
+}
+
+// ---------- Formular (gleiche Felder und Zellen wie in der Service-Mappe) ----------
+function T(z, l, d) { return {t: "text", z: z, l: l, d: d}; }
+function K(n, l, d) { return {n: n, l: l, d: !!d}; }
+var ABSCHNITTE = [
+  {titel: "Auftrag", felder: [T("A3", "Kunden-Nr."), T("H3", "Prüfprotokoll-Nr."), {t: "datum", z: "O3", l: "Datum", d: HEUTE}, T("A5", "Auftraggeber"), T("H5", "Auftrag-Nr.")]},
+  {titel: "Gerät", felder: [T("G10", "Fahrgestellnummer (Gerät)"), T("U10", "Servicetechniker", function () { return lesen("lp_name", ""); }), T("D11", "Prüflingsnr."), T("L11", "Geräteart", function () { return "Ladegerät"; }),
+    T("T11", "Hersteller"), T("F12", "Typenbezeichnung"), T("L12", "Fabr. Nr."), T("T12", "Baujahr"), T("E13", "Schutzklasse", function () { return "1"; }),
+    T("J13", "Nennleistung (A)"), T("Q13", "Nennspannung (V)"), T("W13", "Nennstrom (A)")]},
+  {titel: "Prüfung", kreuze: [K("Check Box 1", "DIN VDE 0701-0702", 1), K("Check Box 2", "DGUV V3"), K("Check Box 5", "Erstprüfung"), K("Check Box 6", "Wiederholungsprüfung", 1), K("Check Box 7", "Änderung"), K("Check Box 8", "Instandsetzung"), K("Check Box 9", "E-Check")]},
+  {titel: "Beschreibung", felder: [{t: "flaeche", z: "B21", l: "Fehlerbeschreibung"}, {t: "flaeche", z: "O21", l: "Bemerkung"}, {t: "flaeche", z: "B26", l: "Durchgeführte Reparaturarbeiten"}]},
+  {titel: "Besichtigung", kreuze: [["Check Box 10", "Kennzeichnungen, die der Sicherheit dienen"], ["Check Box 11", "Anschlussleitungen u. Stecker"], ["Check Box 12", "Zugentlastung, Knickschutz u. Leitungsführung"], ["Check Box 13", "Unzulässige Eingriffe o. Änderungen"], ["Check Box 14", "Kühlöffnungen u. Luftfilter"], ["Check Box 15", "Sicherheitsbeeinträchtigende Verschmutzung o. Korrosion"], ["Check Box 16", "Gehäuse, Schutzabdeckungen"], ["Check Box 17", "Zustand der Isolierungen"], ["Check Box 18", "Anzeichen von Überlastung o. unsachgemäßem Gebrauch"], ["Check Box 19", "Zugängliche Sicherungshalter u. Sicherungseinsätze"], ["Check Box 20", "Befestigungen der Leitungen u. anderer Teile"]].map(function (a) { return K(a[0], a[1], 1); })},
+  {titel: "Messung", felder: [T("A42", "Messpunkt"), T("E42", "Schutzleiterwiderstand (Ω)"), T("I42", "Isolationswiderstand (MΩ)"), T("M42", "Schutzleiterstrom (mA)"), T("P42", "Schutzleiterstrom Zange (mA)"), T("S42", "Netzspannung (V)"), T("V42", "Funktionsprüfung Strom (A)"), T("Y42", "Leistung (kW/kVA)")]},
+  {titel: "Verwendete Messgeräte", geraete: true},
+  {titel: "Ergebnis", kreuze: [K("Check Box 22", "Sicherheits- und Funktionsprüfung mängelfrei", 1), K("Check Box 23", "Aufschriften vorhanden bzw. vervollständigt", 1), K("Check Box 24", "Nennwerte stimmen mit den Herstellerdaten überein", 1), K("Check Box 25", "Gerät kann nicht mehr instandgesetzt werden"), K("Check Box 26", "Erhebliche sicherheitstechnische Mängel"), K("Check Box 27", "Brandgefahr"), K("Check Box 28", "Gefahr durch elektrischen Schlag"), K("Check Box 29", "Mechanische Gefahr"), K("Check Box 30", "Prüfergebnis mängelfrei", 1), K("Check Box 33", "Prüfplakette angebracht", 1), K("Check Box 31", "Entspricht der BetrSichV", 1), K("Check Box 32", "Entspricht nicht der BetrSichV")]}
+];
+var GSP = ["H", "N", "R", "Y"], GZ = [51, 52, 53], GNAMEN = ["Fabrikat", "Typ", "Nr.", "Kalibrierung"];
+
+function el(tag, attr) {
+  var e = document.createElement(tag), a = attr || {};
+  for (var k in a) { if (k === "class") e.className = a[k]; else e[k] = a[k]; }
+  for (var i = 2; i < arguments.length; i++) e.append(arguments[i]);
+  return e;
+}
+function meld(t, art) { var m = $("#meldung"); m.textContent = t; m.className = art || ""; }
+function neueID() { var u = crypto.getRandomValues(new Uint8Array(8)), s = ""; for (var i = 0; i < 8; i++) s += ("0" + u[i].toString(16)).slice(-2); return s; }
+var alle = lesen("lp_entwuerfe", {}), aktuell = null, autoT = 0;
+function hatInhalt(e) { return ["A3", "A5", "G10", "D11", "T11", "F12", "L12", "T12"].some(function (z) { return (e.werte[z] || "").trim(); }); }
+// leere, nie gesendete Entwürfe werden nicht aufgehoben
+function sichern() {
+  var s = {}; Object.keys(alle).forEach(function (k) { if (hatInhalt(alle[k]) || alle[k].gesendet) s[k] = alle[k]; });
+  if (!schreiben("lp_entwuerfe", s)) meld("Speichern auf dem Handy nicht möglich (Speicher voll?).", "fehler");
+  var m = aktuell && aktuell.geraete.filter(function (z) { return z.some(function (v) { return (v || "").trim(); }); });
+  if (m && m.length) schreiben("lp_messgeraete", m.concat([["", "", "", ""], ["", "", "", ""], ["", "", "", ""]]).slice(0, 3));
+}
+
+function leer() {
+  var e = {id: neueID(), zeit: Date.now(), werte: {}, kreuze: {}, geraete: lesen("lp_messgeraete", [["", "", "", ""], ["", "", "", ""], ["", "", "", ""]]), gesendet: 0};
+  ABSCHNITTE.forEach(function (a) {
+    (a.felder || []).forEach(function (f) { if (f.d) e.werte[f.z] = f.d(); });
+    (a.kreuze || []).forEach(function (k) { e.kreuze[k.n] = k.d; });
+  });
+  return e;
+}
+function titel(e) {
+  var t = ["A5", "T11", "F12", "L12"].map(function (z) { return (e.werte[z] || "").trim(); }).filter(Boolean).join(" · ");
+  return (t || "Prüfprotokoll") + (e.werte.O3 ? " · " + e.werte.O3.split("-").reverse().join(".") : "");
+}
+function oeffnen(e) {
+  aktuell = e; if (!alle[e.id]) { alle[e.id] = e; }
+  while (e.geraete.length < 3) e.geraete.push(["", "", "", ""]);
+  var f = $("#formular"); f.innerHTML = "";
+  ABSCHNITTE.forEach(function (a) {
+    var fs = el("fieldset", {}, el("legend", {}, a.titel));
+    (a.felder || []).forEach(function (x) {
+      var inp = x.t === "flaeche" ? el("textarea") : el("input", {type: x.t === "datum" ? "date" : "text"});
+      inp.value = e.werte[x.z] || "";
+      inp.oninput = function () { e.werte[x.z] = inp.value; geaendert(); };
+      fs.append(el("label", {}, x.l, inp));
+    });
+    (a.kreuze || []).forEach(function (k) {
+      var cb = el("input", {type: "checkbox"}); cb.checked = !!e.kreuze[k.n]; cb.onchange = function () { e.kreuze[k.n] = cb.checked; geaendert(); };
+      fs.append(el("label", {class: "kreuz"}, cb, k.l));
+    });
+    if (a.geraete) {
+      for (var i = 0; i < 3; i++) (function (i) {
+        var z = el("div", {class: "tab"});
+        for (var j = 0; j < 4; j++) (function (j) {
+          var inp = el("input", {type: "text", placeholder: GNAMEN[j]}); inp.value = e.geraete[i][j] || "";
+          inp.oninput = function () { e.geraete[i][j] = inp.value; geaendert(); }; z.append(inp);
+        })(j);
+        fs.append(z);
+      })(i);
+    }
+    f.append(fs);
+  });
+  $("#listeBox").hidden = true; f.hidden = false; $("#leiste").hidden = false; window.scrollTo(0, 0);
+  meld(e.gesendet && e.gesendet >= e.zeit ? "Schon gesendet." : "");
+}
+// jede Eingabe sofort auf dem Handy sichern
+function geaendert() { aktuell.zeit = Date.now(); alle[aktuell.id] = aktuell; clearTimeout(autoT); autoT = setTimeout(function () { sichern(); meld("Gespeichert."); }, 400); }
+
+// ---------- Senden ----------
+function inhalt(e) {
+  var w = {};
+  Object.keys(e.werte).forEach(function (k) { if ((e.werte[k] || "").trim()) w[k] = e.werte[k].trim(); });
+  e.geraete.slice(0, 3).forEach(function (z, i) { z.forEach(function (v, j) { if ((v || "").trim()) w[GSP[j] + GZ[i]] = v.trim(); }); });
+  Object.keys(e.kreuze).forEach(function (k) { w["#" + k] = !!e.kreuze[k]; });
+  return {format: "LPE1", formular: "pruefung", id: e.id, titel: titel(e), zeit: e.zeit, von: lesen("lp_name", ""), werte: w};
+}
+function sendeEins(e) {
+  var stand = e.zeit;
+  return verschluesseln(inhalt(e)).then(function (blob) {
+    return anfrage({event: "p_hoch", pid: KOPPEL().pid, id: e.id, stand: stand, blob: blob});
+  }).then(function () { e.gesendet = stand; alle[e.id] = e; sichern(); });
+}
+function senden() {
+  if (!KOPPEL()) { koppelHinweis(true); return; }
+  if (!(aktuell.werte.A5 || aktuell.werte.L12 || aktuell.werte.T11)) { meld("Bitte erst etwas eintragen (Auftraggeber, Hersteller oder Fabr. Nr.).", "fehler"); return; }
+  var knopf = $("#senden"); knopf.disabled = true; meld("Sende …");
+  sichern();
+  sendeEins(aktuell).then(function () { meld("Gesendet. In der Service-Mappe „Aus Ladegeräte-Prüfung holen“.", "ok"); })
+    .catch(function (x) { meld("Noch nicht gesendet (" + (navigator.onLine ? x.message : "kein Netz") + "). Der Entwurf ist auf dem Handy gesichert – wird später erneut versucht.", "fehler"); })
+    .then(function () { knopf.disabled = false; });
+}
+// alles Offene nachsenden, sobald wieder Netz da ist (nur Entwürfe, die man mit „Senden“ freigegeben hat)
+function nachsenden() {
+  if (!KOPPEL() || !navigator.onLine) return Promise.resolve();
+  var offen = Object.keys(alle).map(function (k) { return alle[k]; }).filter(function (e) { return e.freigabe && e.gesendet < e.zeit; });
+  return offen.reduce(function (p, e) { return p.then(function () { return sendeEins(e); }).catch(function () {}); }, Promise.resolve());
+}
+
+// ---------- Liste ----------
+function status(e, serverIds) {
+  if (!e.gesendet) return "noch nicht gesendet";
+  if (e.gesendet < e.zeit) return "geändert – erneut senden";
+  if (serverIds) return serverIds.indexOf(e.id) >= 0 ? "gesendet, wartet auf Abholung" : "✔ in der Service-Mappe angekommen";
+  return "✔ gesendet";
+}
+function liste() {
+  var box = $("#listeBox"); box.innerHTML = ""; $("#formular").hidden = true; $("#leiste").hidden = true; box.hidden = false;
+  var serverIds = null, eintraege = Object.keys(alle).map(function (k) { return alle[k]; }).filter(function (e) { return hatInhalt(e) || e.gesendet; }).sort(function (a, b) { return b.zeit - a.zeit; });
+  function zeichnen() {
+    box.innerHTML = "";
+    box.append(el("h2", {}, "Meine Prüfungen (" + eintraege.length + ")"));
+    if (!eintraege.length) box.append(el("p", {class: "hint"}, "Noch keine Prüfung. Oben auf „＋ Neu“ tippen."));
+    eintraege.forEach(function (e) {
+      var auf = el("button", {}, "Öffnen"), weg = el("button", {}, "🗑");
+      auf.onclick = function () { oeffnen(e); };
+      weg.onclick = function () { if (confirm("Diese Prüfung vom Handy löschen?" + (e.gesendet ? "" : "\n\nSie wurde noch NICHT gesendet!"))) { delete alle[e.id]; sichern(); eintraege = eintraege.filter(function (x) { return x.id !== e.id; }); zeichnen(); } };
+      box.append(el("div", {class: "eintrag"}, el("div", {class: "t"}, el("b", {}, titel(e)), el("span", {class: "hint"}, status(e, serverIds))), auf, weg));
+    });
+  }
+  zeichnen();
+  if (KOPPEL() && navigator.onLine) anfrage({event: "p_stand", pid: KOPPEL().pid}).then(function (t) { serverIds = t ? t.split("\n") : []; zeichnen(); }).catch(function () {});
+}
+function koppelHinweis(zeigen) {
+  var b = $("#koppelBox");
+  if (KOPPEL() && !zeigen) { b.hidden = true; return; }
+  b.hidden = false;
+  b.textContent = KOPPEL() ? "" : "Noch nicht mit der Service-Mappe gekoppelt: In der Service-Mappe (Formulare → Prüfung elektr. Geräte) auf „Handy koppeln“ tippen und den QR-Code mit der Handy-Kamera scannen. Bis dahin werden die Prüfungen nur auf dem Handy gespeichert.";
+}
+
+$("#neu").onclick = function () { oeffnen(leer()); };
+$("#liste").onclick = liste;
+$("#senden").onclick = function () { aktuell.freigabe = true; senden(); };
+window.addEventListener("online", nachsenden);
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(function () {});
+(function start() {
+  if (!lesen("lp_name", "")) { var n = prompt("Dein Name (Servicetechniker) für die Protokolle:"); if (n) schreiben("lp_name", n.trim()); }
+  koppelHinweis();
+  var offen = Object.keys(alle).map(function (k) { return alle[k]; }).sort(function (a, b) { return b.zeit - a.zeit; })[0];
+  oeffnen(offen && !(offen.gesendet && offen.gesendet >= offen.zeit) ? offen : leer());
+  nachsenden();
+})();
+</script>
+</body>
+</html>
